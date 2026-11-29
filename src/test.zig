@@ -11,7 +11,7 @@ test "extract wav samples from file" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
 
-    const samples = try whisper.getWavFileSamples(io, allocator, "assets/jfk.wav");
+    const samples = try whisper.audio.wav.fromFile(io, allocator, "assets/jfk.wav");
     defer allocator.free(samples);
 
     try std.testing.expectEqual(176000, samples.len);
@@ -25,9 +25,93 @@ test "receive error extracting invalid wav sample" {
     const allocator = std.testing.allocator;
 
     try std.testing.expectError(
-        error.InvalidWavHeader,
-        whisper.getWavFileSamples(io, allocator, "assets/invalid_audio.wav"),
+        error.UnsupportedSampleRate,
+        whisper.audio.wav.fromFile(io, allocator, "assets/invalid_audio.wav"),
     );
+}
+
+test "wav parse header and chunk reading with reader" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    const file = try std.Io.Dir.cwd().openFile(io, "assets/jfk.wav", .{});
+    defer file.close(io);
+
+    const file_len = try file.length(io);
+    const bytes = try allocator.alloc(u8, file_len);
+    defer allocator.free(bytes);
+    _ = try file.readPositionalAll(io, bytes, 0);
+
+    const header = try whisper.audio.wav.parseHeaderFromBytes(bytes);
+
+    try std.testing.expectEqual(1, header.channels);
+    try std.testing.expectEqual(16000, header.sample_rate);
+    try std.testing.expectEqual(16, header.bits_per_sample);
+    try std.testing.expectEqual(176000, header.totalSamples());
+    try std.testing.expectEqual(11000, header.durationMs());
+    try std.testing.expect(header.data_start >= 44);
+
+    // Read a 1-second chunk (16000 samples)
+    const chunk = (try whisper.audio.wav.readChunkFromBytes(header, allocator, bytes, 0, 16000)).?;
+    defer allocator.free(chunk);
+    try std.testing.expectEqual(16000, chunk.len);
+}
+
+test "readChunkFromBytes returns EndOfStream for truncated bytes" {
+    const allocator = std.testing.allocator;
+
+    const dummy_header = whisper.audio.wav.WavHeader{
+        .audio_format = whisper.audio.wav.AUDIO_FORMAT_PCM,
+        .channels = whisper.audio.wav.REQUIRED_CHANNELS,
+        .sample_rate = whisper.audio.wav.REQUIRED_SAMPLE_RATE,
+        .bits_per_sample = whisper.audio.wav.REQUIRED_BITS_PER_SAMPLE,
+        .data_size = 1000,
+        .data_start = 44,
+    };
+
+    const truncated_bytes = [_]u8{0} ** 54;
+
+    try std.testing.expectError(
+        error.EndOfStream,
+        whisper.audio.wav.readChunkFromBytes(dummy_header, allocator, &truncated_bytes, 0, 500),
+    );
+}
+
+const HookCollector = struct {
+    count: usize = 0,
+
+    pub fn onSegment(user_data: ?*anyopaque, segment: whisper.Segment) void {
+        const self: *HookCollector = @ptrCast(@alignCast(user_data.?));
+        self.count += 1;
+        _ = segment;
+    }
+};
+
+test "transcript with on_segment hook" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    var context = try whisper.Context.initFromFile(
+        "assets/ggml-tiny.en.bin",
+        .{},
+    );
+    defer context.deinit();
+
+    var collector = HookCollector{};
+
+    try context.transcribeFromFile(
+        io,
+        allocator,
+        "assets/jfk.wav",
+        .{
+            .language = "en",
+            .threads = 1,
+            .on_segment = HookCollector.onSegment,
+            .user_data = &collector,
+        },
+    );
+
+    try std.testing.expectEqual(2, collector.count);
 }
 
 test "transcript silence" {
@@ -61,11 +145,12 @@ test "transcript small audio" {
     );
     defer context.deinit();
 
-    try context.transcribe(
+    try context.transcribeFromFile(
         io,
         allocator,
         "assets/jfk.wav",
-        .{ .language = "en", .threads = 8 },
+        // Running with only one thread to be more deterministic
+        .{ .language = "en", .threads = 1 },
     );
 
     try std.testing.expectEqual(2, context.segmentCount());
