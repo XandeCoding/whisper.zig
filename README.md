@@ -12,6 +12,8 @@ Real-time streaming transcription and progressive segment output (`on_segment`) 
 
 ![whisper.zig streaming transcription demo](assets/processing.gif)
 
+> **Note:** Demo output shown above. Ongoing performance optimizations and benchmarks are currently in progress.
+
 ---
 
 ## Features
