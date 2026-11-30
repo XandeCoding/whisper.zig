@@ -12,8 +12,6 @@ Real-time streaming transcription and progressive segment output (`on_segment`) 
 
 ![whisper.zig streaming transcription demo](assets/processing.gif)
 
-Compiled and executed with `-Doptimize=ReleaseFast` on CPU only (no GPU or BLAS acceleration). Total compile and execution time for the pipeline was **190 seconds**.
-
 ---
 
 ## Features
@@ -79,7 +77,7 @@ zig build test --summary all
 # Run the example application
 zig build run
 
-# Run with ReleaseFast optimizations (CPU benchmark)
+# Run with ReleaseFast optimizations
 zig build run -Doptimize=ReleaseFast
 ```
 
