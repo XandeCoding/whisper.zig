@@ -2,15 +2,29 @@ const std = @import("std");
 pub const c = @import("c");
 
 var LOG_LEVEL = LogLevel.DEBUG;
-pub const MAX_F32_NUMBER: f32 = 32768.0;
-const DATA_HEADER_INDEX: u8 = 70;
 
 pub const WhisperError = error{
     InitializationError,
     TranscriptionFailed,
     InvalidWavHeader,
     InvalidWavData,
+    UnsupportedFormat,
+    UnsupportedChannels,
+    UnsupportedSampleRate,
+    UnsupportedBits,
 };
+
+pub const REQUIRED_SAMPLE_RATE: u32 = 16000;
+pub const REQUIRED_CHANNELS: u16 = 1;
+pub const REQUIRED_BITS_PER_SAMPLE: u16 = 16;
+
+/// Validates that audio metadata conforms to Whisper's model requirements (16kHz mono 16-bit PCM)
+pub fn validateWhisperFormat(header: audio.wav.WavHeader) !void {
+    if (header.audio_format != audio.wav.AUDIO_FORMAT_PCM) return error.UnsupportedFormat;
+    if (header.channels != REQUIRED_CHANNELS) return error.UnsupportedChannels;
+    if (header.sample_rate != REQUIRED_SAMPLE_RATE) return error.UnsupportedSampleRate;
+    if (header.bits_per_sample != REQUIRED_BITS_PER_SAMPLE) return error.UnsupportedBits;
+}
 
 pub const LogLevel = enum(u8) {
     NONE = 0,
@@ -59,10 +73,19 @@ pub const ContextOptions = struct {
     }
 };
 
+/// Callback invoked for each newly decoded segment.
+/// Note: The memory pointed to by `segment.text` is only valid during the execution
+/// of this callback. If you need to keep the text, duplicate it (e.g. with `allocator.dupe`).
+pub const SegmentCallback = *const fn (user_data: ?*anyopaque, segment: Segment) void;
+
 pub const TranscribeOptions = struct {
     threads: u8 = 4,
     translate: bool = false,
     language: ?[:0]const u8 = null, // DEFAULT = AUTO_DETECT
+
+    chunk_duration_s: u32 = 30,
+    on_segment: ?SegmentCallback = null,
+    user_data: ?*anyopaque = null,
 
     pub fn toC(self: TranscribeOptions) c.whisper_full_params {
         var params = c.whisper_full_default_params(
@@ -109,18 +132,73 @@ pub const Context = struct {
         return std.mem.span(info_ptr);
     }
 
-    /// Transcribe the audio received
-    // TODO: AFTER THE AUDIO REFACT ADD WHISPERERROR AGAIN TO RETURN
-    pub fn transcribe(
+    /// Transcribe audio from an in-memory byte slice (useful for Wasm / network)
+    pub fn transcribeFromBytes(
+        self: *Context,
+        allocator: std.mem.Allocator,
+        bytes: []const u8,
+        options: TranscribeOptions,
+    ) !void {
+        const header = try audio.wav.parseHeaderFromBytes(bytes);
+        try validateWhisperFormat(header);
+        const chunk_samples = header.sample_rate * options.chunk_duration_s;
+        var current_offset_samples: usize = 0;
+
+        while (try audio.wav.readChunkFromBytes(header, allocator, bytes, current_offset_samples, chunk_samples)) |chunk| {
+            defer allocator.free(chunk);
+
+            try self.transcribeSamples(chunk, options);
+
+            const chunk_offset_cs: i64 = @intCast((current_offset_samples * 100) / header.sample_rate);
+
+            if (options.on_segment) |callback| {
+                for (0..self.segmentCount()) |i| {
+                    var seg = self.getSegment(i);
+                    seg.t0 += chunk_offset_cs;
+                    seg.t1 += chunk_offset_cs;
+                    callback(options.user_data, seg);
+                }
+            }
+
+            current_offset_samples += chunk.len;
+        }
+    }
+
+    /// Transcribe the audio from a file path using positional reading in chunks
+    pub fn transcribeFromFile(
         self: *Context,
         io: std.Io,
         allocator: std.mem.Allocator,
         audio_path: []const u8,
         options: TranscribeOptions,
     ) !void {
-        const samples = try getWavFileSamples(io, allocator, audio_path);
-        defer allocator.free(samples);
-        try self.transcribeSamples(samples, options);
+        const cwd = std.Io.Dir.cwd();
+        const file = try cwd.openFile(io, audio_path, .{});
+        defer file.close(io);
+
+        const header = try audio.wav.parseHeaderFromFile(io, file);
+        try validateWhisperFormat(header);
+        const chunk_samples = header.sample_rate * options.chunk_duration_s;
+        var current_offset_samples: usize = 0;
+
+        while (try audio.wav.readChunkFromFile(io, file, header, allocator, current_offset_samples, chunk_samples)) |chunk| {
+            defer allocator.free(chunk);
+
+            try self.transcribeSamples(chunk, options);
+
+            const chunk_offset_cs: i64 = @intCast((current_offset_samples * 100) / header.sample_rate);
+
+            if (options.on_segment) |callback| {
+                for (0..self.segmentCount()) |i| {
+                    var seg = self.getSegment(i);
+                    seg.t0 += chunk_offset_cs;
+                    seg.t1 += chunk_offset_cs;
+                    callback(options.user_data, seg);
+                }
+            }
+
+            current_offset_samples += chunk.len;
+        }
     }
 
     /// Transcribe the audio samples received
@@ -157,6 +235,11 @@ pub const Context = struct {
     }
 };
 
+pub const audio = struct {
+    pub const wav = @import("audio/wav.zig");
+    pub const pcm = @import("audio/pcm.zig");
+};
+
 /// Module to handle Logs
 fn handleLog(
     level: c.ggml_log_level,
@@ -175,113 +258,4 @@ fn handleLog(
         @backingInt(LogLevel.CONT) => std.log.debug("{s}", .{text}),
         else => {},
     }
-}
-
-/// Module to handle audio files
-/// REFACT TO HANDLE FILES AND STREAMING
-fn openFile(io: std.Io, file_path: []const u8) !std.Io.File {
-    // TODO: HANDLE ABSOLUTE PATH
-    const directory = std.Io.Dir.cwd();
-    const file = try directory.openFile(io, file_path, .{});
-
-    return file;
-}
-
-fn validateFileType(header: []const u8) bool {
-    if ((!std.mem.eql(u8, header[0..4], "RIFF") or
-        !std.mem.eql(u8, header[8..12], "WAVE")))
-    {
-        return false;
-    }
-
-    return true;
-}
-
-fn validateWavHeader(header: []const u8) bool {
-    const fmt_header_index = std.mem.indexOf(u8, header, "fmt") orelse {
-        return false;
-    };
-
-    // Must be no compressed
-    const audio_format = std.mem.readInt(
-        u16,
-        header[fmt_header_index + 8 .. fmt_header_index + 10][0..2],
-        .little,
-    );
-    if (audio_format != 1) return false;
-
-    // Must be mono
-    const channels = std.mem.readInt(u16, header[fmt_header_index + 10 .. fmt_header_index + 12][0..2], .little);
-    if (channels != 1) return false;
-
-    // Must be equal to 16000 because whisper don't need a bigger sample rate
-    const sample_rate = std.mem.readInt(u32, header[fmt_header_index + 12 .. fmt_header_index + 16][0..4], .little);
-    if (sample_rate != 16000) return false;
-
-    // Must be 16 bits
-    const bits_sample = std.mem.readInt(u16, header[fmt_header_index + 22 .. fmt_header_index + 24][0..2], .little);
-    if (bits_sample != 16) return false;
-
-    // Must have 'data' field
-    if (!std.mem.eql(u8, header[DATA_HEADER_INDEX .. DATA_HEADER_INDEX + 4], "data")) return false;
-
-    return true;
-}
-
-pub fn getWavFileSamples(
-    io: std.Io,
-    allocator: std.mem.Allocator,
-    file_path: []const u8,
-) ![]f32 {
-    const file = try openFile(io, file_path);
-    defer file.close(io);
-
-    // Create a buffer with the header total size
-    var header: [80]u8 = undefined;
-    _ = try file.readPositionalAll(io, &header, 0);
-
-    if (!validateFileType(&header)) {
-        return error.InvalidWavHeader;
-    }
-
-    if (!validateWavHeader(&header)) {
-        return error.InvalidWavHeader;
-    }
-
-    // Validating the format received
-    // TODO: DECREASE SIZE OR REFACT TO READ BLOCK A BLOCK
-    const buffer = try allocator.alloc(u8, try file.length(io));
-    defer allocator.free(buffer);
-
-    _ = try file.readPositionalAll(io, buffer, DATA_HEADER_INDEX + 8);
-
-    // The data size info it's after the data header and has 4 bytes
-    const data_size_header = header[DATA_HEADER_INDEX + 4 .. DATA_HEADER_INDEX + 8];
-
-    const data_size = std.mem.readInt(
-        u32,
-        data_size_header[0..4],
-        .little,
-    );
-    // How the data it's 16 bits and each item has 8 bit, to calculate it's only
-    // necessary to divide for 2
-    const chunks_len = data_size / 2;
-    const samples = try allocator.alloc(f32, chunks_len);
-    errdefer allocator.free(samples);
-
-    for (0..chunks_len) |index| {
-        const buffer_index = index * 2;
-        const sample = std.mem.readInt(
-            i16,
-            &[_]u8{ buffer[buffer_index], buffer[buffer_index + 1] },
-            .little,
-        );
-
-        // Whisper uses a number between -1 and 1, for this it's necessary to divide
-        // for the greater number possible handled in a f32 type
-        samples[index] = @as(f32, @floatFromInt(sample)) / MAX_F32_NUMBER;
-        //std.debug.print("\nSample {d}\n", .{ samples[index] });
-    }
-
-    return samples;
 }

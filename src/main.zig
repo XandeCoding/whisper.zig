@@ -12,18 +12,21 @@ pub fn main(init: std.process.Init) !void {
     );
     defer context.deinit();
 
-    // 2. Transcribe audio (must be 16kHz mono)
-    try context.transcribe(
+    // 2. Transcribe audio using the real-time on_segment hook
+    std.log.info("Starting transcription...", .{});
+    try context.transcribeFromFile(
         io,
         allocator,
         "assets/jfk.wav",
-        .{ .language = "en", .threads = 4 },
+        .{
+            .language = "en",
+            .threads = 4,
+            .on_segment = printSegment,
+        },
     );
+}
 
-    // 3. Retrieve segments
-    std.log.debug("Transcribed text:", .{});
-    for (0..context.segmentCount()) |i| {
-        const seg = context.getSegment(i);
-        std.log.info("[{d}ms -> {d}ms]: {s}", .{ seg.startMs(), seg.endMs(), seg.text });
-    }
+fn printSegment(user_data: ?*anyopaque, seg: whisper.Segment) void {
+    _ = user_data;
+    std.log.info("[{d}ms -> {d}ms]: {s}", .{ seg.startMs(), seg.endMs(), seg.text });
 }
