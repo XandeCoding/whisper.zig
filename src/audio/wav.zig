@@ -1,11 +1,7 @@
 const std = @import("std");
-
-pub const I16_SCALE: f32 = 32768.0;
+pub const pcm = @import("pcm.zig");
 
 pub const AUDIO_FORMAT_PCM: u16 = 1;
-pub const REQUIRED_CHANNELS: u16 = 1;
-pub const REQUIRED_SAMPLE_RATE: u32 = 16000;
-pub const REQUIRED_BITS_PER_SAMPLE: u16 = 16;
 
 pub const WavError = error{
     InvalidHeader,
@@ -50,10 +46,10 @@ const FmtChunk = struct {
     bits_per_sample: u16,
 };
 
-/// Information about where the audio data chunk is located
-const DataLocation = struct {
+/// Location and size of a chunk's data payload in the WAV stream
+const ChunkLocation = struct {
     size: u32,
-    start_offset: usize,
+    payload_offset: usize,
 };
 
 /// Reads and validates the 12-byte RIFF/WAVE container header
@@ -107,65 +103,96 @@ fn readFmtChunk(reader: *std.Io.Reader, chunk_size: u32) !FmtChunk {
     };
 }
 
-/// Validates that the audio matches Whisper's required input parameters
-fn validateAudioFormat(fmt: FmtChunk) !void {
-    if (fmt.audio_format != AUDIO_FORMAT_PCM) return error.UnsupportedFormat;
-    if (fmt.channels != REQUIRED_CHANNELS) return error.UnsupportedChannels;
-    if (fmt.sample_rate != REQUIRED_SAMPLE_RATE) return error.UnsupportedSampleRate;
-    if (fmt.bits_per_sample != REQUIRED_BITS_PER_SAMPLE) return error.UnsupportedBits;
+pub const RIFF_HEADER_SIZE: usize = 12;
+
+/// Reads an 8-byte chunk header (4-byte ID + 4-byte size)
+const ChunkHeader = struct {
+    id: [4]u8,
+    size: u32,
+};
+
+fn readChunkHeader(reader: *std.Io.Reader) !ChunkHeader {
+    var bytes: [8]u8 = undefined;
+    reader.readSliceAll(&bytes) catch |err| switch (err) {
+        error.EndOfStream => return error.EndOfStream,
+        else => return error.ReadFailed,
+    };
+    return ChunkHeader{
+        .id = bytes[0..4].*,
+        .size = std.mem.readInt(u32, bytes[4..8], .little),
+    };
 }
 
-/// Scans chunks starting after RIFF (byte 12) to locate the "data" payload offset and "fmt " metadata
-fn scanChunks(reader: *std.Io.Reader) !struct { fmt: FmtChunk, data: DataLocation } {
-    var current_offset: usize = 12; // starts right after RIFF container header
-    var maybe_fmt: ?FmtChunk = null;
-    var maybe_data: ?DataLocation = null;
+/// Calculates the padding required by RIFF for 2-byte word alignment
+fn chunkPadding(size: u32) usize {
+    return size % 2;
+}
 
-    while (maybe_data == null) {
-        var chunk_id: [4]u8 = undefined;
-        reader.readSliceAll(&chunk_id) catch |err| switch (err) {
-            error.EndOfStream => return error.MissingDataChunk,
-            else => return error.ReadFailed,
-        };
+/// Skips the payload of a chunk including any 1-byte RIFF alignment padding
+fn skipChunkPayload(reader: *std.Io.Reader, size: u32) !void {
+    const total_skip = size + chunkPadding(size);
+    _ = reader.discard(.limited(total_skip)) catch return error.ReadFailed;
+}
 
-        const chunk_size = reader.takeInt(u32, .little) catch return error.ReadFailed;
-        current_offset += 8; // chunk_id (4 bytes) + chunk_size (4 bytes)
-
-        if (std.mem.eql(u8, &chunk_id, "fmt ")) {
-            maybe_fmt = try readFmtChunk(reader, chunk_size);
-            current_offset += chunk_size;
-        } else if (std.mem.eql(u8, &chunk_id, "data")) {
-            maybe_data = DataLocation{
-                .size = chunk_size,
-                .start_offset = current_offset,
-            };
-        } else {
-            // Discard unneeded chunk bytes
-            _ = reader.discard(.limited(chunk_size)) catch return error.ReadFailed;
-            current_offset += chunk_size;
-        }
+/// Skips only the alignment padding of a chunk whose payload was already read
+fn skipPadding(reader: *std.Io.Reader, size: u32) !void {
+    const pad = chunkPadding(size);
+    if (pad > 0) {
+        _ = reader.discard(.limited(pad)) catch return error.ReadFailed;
     }
+}
 
-    const fmt = maybe_fmt orelse return error.MissingFmtChunk;
-    const data = maybe_data orelse return error.MissingDataChunk;
+/// Returns the byte offset after this chunk's payload and padding
+fn chunkEndOffset(chunk: ChunkLocation) usize {
+    return chunk.payload_offset + chunk.size + chunkPadding(chunk.size);
+}
 
-    return .{ .fmt = fmt, .data = data };
+/// Skips chunks until finding one with the matching ID.
+/// Returns the location of the chunk's payload and leaves the reader at payload start.
+fn findChunk(
+    reader: *std.Io.Reader,
+    start_offset: usize,
+    target_id: []const u8,
+    on_missing: anyerror,
+) !ChunkLocation {
+    var current_offset = start_offset;
+
+    while (true) {
+        const header = readChunkHeader(reader) catch |err| switch (err) {
+            error.EndOfStream => return on_missing,
+            else => |e| return e,
+        };
+        current_offset += 8;
+
+        if (std.mem.eql(u8, &header.id, target_id)) {
+            return ChunkLocation{
+                .size = header.size,
+                .payload_offset = current_offset,
+            };
+        }
+
+        try skipChunkPayload(reader, header.size);
+        current_offset += header.size + chunkPadding(header.size);
+    }
 }
 
 /// Parses the full WAV header from a reader, returning a complete WavHeader including data_start
 pub fn parseHeader(reader: *std.Io.Reader) !WavHeader {
     try readRiffHeader(reader);
 
-    const scanned = try scanChunks(reader);
-    try validateAudioFormat(scanned.fmt);
+    const fmt_chunk = try findChunk(reader, RIFF_HEADER_SIZE, "fmt ", error.MissingFmtChunk);
+    const fmt = try readFmtChunk(reader, fmt_chunk.size);
+    try skipPadding(reader, fmt_chunk.size);
+
+    const data_chunk = try findChunk(reader, chunkEndOffset(fmt_chunk), "data", error.MissingDataChunk);
 
     return WavHeader{
-        .audio_format = scanned.fmt.audio_format,
-        .channels = scanned.fmt.channels,
-        .sample_rate = scanned.fmt.sample_rate,
-        .bits_per_sample = scanned.fmt.bits_per_sample,
-        .data_size = scanned.data.size,
-        .data_start = scanned.data.start_offset,
+        .audio_format = fmt.audio_format,
+        .channels = fmt.channels,
+        .sample_rate = fmt.sample_rate,
+        .bits_per_sample = fmt.bits_per_sample,
+        .data_size = data_chunk.size,
+        .data_start = data_chunk.payload_offset,
     };
 }
 
@@ -182,49 +209,6 @@ pub fn parseHeaderFromFile(io: std.Io, file: std.Io.File) !WavHeader {
     return parseHeader(&file_reader.interface);
 }
 
-pub const BYTES_PER_SAMPLE_PCM16: usize = 2;
-
-/// Describes the exact boundaries (in sample count and in bytes) for an audio chunk
-const ChunkRange = struct {
-    sample_count: usize,
-    byte_start: usize,
-    byte_length: usize,
-};
-
-/// Calculates the chunk range to read, respecting the audio boundaries.
-/// Returns null if the offset has already reached or exceeded total samples.
-fn calculateChunkRange(
-    header: WavHeader,
-    offset_samples: usize,
-    max_samples: usize,
-) ?ChunkRange {
-    const total = header.totalSamples();
-    if (offset_samples >= total) return null;
-
-    const remaining = total - offset_samples;
-    const count = @min(max_samples, remaining);
-    if (count == 0) return null;
-
-    return ChunkRange{
-        .sample_count = count,
-        .byte_start = header.data_start + (offset_samples * BYTES_PER_SAMPLE_PCM16),
-        .byte_length = count * BYTES_PER_SAMPLE_PCM16,
-    };
-}
-
-/// Decodes little-endian PCM16 raw bytes into normalized f32 samples
-fn decodePcm16(raw_bytes: []const u8, out_samples: []f32) void {
-    for (out_samples, 0..) |*sample, i| {
-        const raw_sample = std.mem.readInt(
-            i16,
-            raw_bytes[i * 2 .. i * 2 + 2][0..2],
-            .little,
-        );
-        sample.* = @as(f32, @floatFromInt(raw_sample)) / I16_SCALE;
-    }
-}
-
-/// Reads a chunk of samples directly from a file at a specific sample offset
 pub fn readChunkFromFile(
     io: std.Io,
     file: std.Io.File,
@@ -233,8 +217,13 @@ pub fn readChunkFromFile(
     offset_samples: usize,
     max_samples: usize,
 ) !?[]f32 {
-    const range = calculateChunkRange(
-        header,
+    if (header.audio_format != AUDIO_FORMAT_PCM) return error.UnsupportedFormat;
+    if (header.bits_per_sample != pcm.BITS_PER_SAMPLE_PCM16) return error.UnsupportedBits;
+
+    const range = pcm.calculateChunkRange(
+        header.totalSamples(),
+        header.data_start,
+        pcm.BYTES_PER_SAMPLE_PCM16,
         offset_samples,
         max_samples,
     ) orelse return null;
@@ -250,7 +239,7 @@ pub fn readChunkFromFile(
     const samples = try allocator.alloc(f32, range.sample_count);
     errdefer allocator.free(samples);
 
-    decodePcm16(raw_bytes, samples);
+    pcm.decodePcm16(raw_bytes, samples);
 
     return samples;
 }
@@ -263,8 +252,13 @@ pub fn readChunkFromBytes(
     offset_samples: usize,
     max_samples: usize,
 ) !?[]f32 {
-    const range = calculateChunkRange(
-        header,
+    if (header.audio_format != AUDIO_FORMAT_PCM) return error.UnsupportedFormat;
+    if (header.bits_per_sample != pcm.BITS_PER_SAMPLE_PCM16) return error.UnsupportedBits;
+
+    const range = pcm.calculateChunkRange(
+        header.totalSamples(),
+        header.data_start,
+        pcm.BYTES_PER_SAMPLE_PCM16,
         offset_samples,
         max_samples,
     ) orelse return null;
@@ -279,7 +273,7 @@ pub fn readChunkFromBytes(
     const samples = try allocator.alloc(f32, range.sample_count);
     errdefer allocator.free(samples);
 
-    decodePcm16(chunk_bytes, samples);
+    pcm.decodePcm16(chunk_bytes, samples);
 
     return samples;
 }

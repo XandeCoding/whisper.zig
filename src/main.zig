@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     try context.transcribeFromFile(
         io,
         allocator,
-        "assets/sample-2.wav",
+        "assets/jfk.wav",
         .{
             .language = "en",
             .threads = 4,

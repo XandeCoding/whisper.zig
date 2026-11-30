@@ -8,7 +8,23 @@ pub const WhisperError = error{
     TranscriptionFailed,
     InvalidWavHeader,
     InvalidWavData,
+    UnsupportedFormat,
+    UnsupportedChannels,
+    UnsupportedSampleRate,
+    UnsupportedBits,
 };
+
+pub const REQUIRED_SAMPLE_RATE: u32 = 16000;
+pub const REQUIRED_CHANNELS: u16 = 1;
+pub const REQUIRED_BITS_PER_SAMPLE: u16 = 16;
+
+/// Validates that audio metadata conforms to Whisper's model requirements (16kHz mono 16-bit PCM)
+pub fn validateWhisperFormat(header: audio.wav.WavHeader) !void {
+    if (header.audio_format != audio.wav.AUDIO_FORMAT_PCM) return error.UnsupportedFormat;
+    if (header.channels != REQUIRED_CHANNELS) return error.UnsupportedChannels;
+    if (header.sample_rate != REQUIRED_SAMPLE_RATE) return error.UnsupportedSampleRate;
+    if (header.bits_per_sample != REQUIRED_BITS_PER_SAMPLE) return error.UnsupportedBits;
+}
 
 pub const LogLevel = enum(u8) {
     NONE = 0,
@@ -124,6 +140,7 @@ pub const Context = struct {
         options: TranscribeOptions,
     ) !void {
         const header = try audio.wav.parseHeaderFromBytes(bytes);
+        try validateWhisperFormat(header);
         const chunk_samples = header.sample_rate * options.chunk_duration_s;
         var current_offset_samples: usize = 0;
 
@@ -160,6 +177,7 @@ pub const Context = struct {
         defer file.close(io);
 
         const header = try audio.wav.parseHeaderFromFile(io, file);
+        try validateWhisperFormat(header);
         const chunk_samples = header.sample_rate * options.chunk_duration_s;
         var current_offset_samples: usize = 0;
 
@@ -219,6 +237,7 @@ pub const Context = struct {
 
 pub const audio = struct {
     pub const wav = @import("audio/wav.zig");
+    pub const pcm = @import("audio/pcm.zig");
 };
 
 /// Module to handle Logs
