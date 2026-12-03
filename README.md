@@ -19,8 +19,11 @@ Real-time streaming transcription and progressive segment output (`on_segment`) 
 ## Features
 
 - **Constant-Memory Streaming**: Processes audio in 30-second chunks (~2 MB heap) with real-time `on_segment` callbacks.
+<<<<<<< HEAD
 - **Decoding Profiles**: Built-in `TranscribeProfile` presets (`.fast`, `.balanced`, `.accurate`) plus custom overrides for strategy, `best_of`, `beam_size`, and `temperature_inc`.
 - **CPU Optimizations out of the Box**: Includes `llamafile` SGEMM acceleration (disable with `-Dllamafile=false`), FlashAttention (`flash_attn = true` by default), and runtime CPU weight repacking (`GGML_USE_CPU_REPACK`).
+=======
+>>>>>>> 7ca227ac0d8d4575772e7de915be8d4dd320e52f
 - **Decoupled Audio Pipeline**: RIFF-compliant WAV reader (`whisper.audio.wav`) with odd-chunk padding and bounds checking, separated from pure PCM decoding and normalization (`whisper.audio.pcm`).
 - **Flexible Inputs**: Transcribe from disk (`transcribeFromFile`), memory buffers (`transcribeFromBytes`), or raw `[]const f32` buffers (`transcribeSamples`).
 
