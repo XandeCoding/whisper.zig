@@ -4,6 +4,12 @@ pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
 
+    const use_llamafile = b.option(
+        bool,
+        "llamafile",
+        "Enable llamafile SGEMM CPU acceleration (default: true)",
+    ) orelse true;
+
     const whisper_cpp = b.dependency("whisper_cpp", .{});
     const translate_c = b.addTranslateC(.{
         .root_source_file = whisper_cpp.path("include/whisper.h"),
@@ -15,7 +21,7 @@ pub fn build(b: *std.Build) void {
     translate_c.addIncludePath(whisper_cpp.path("ggml/include"));
 
     const c_module = translate_c.createModule();
-    include_ggml_lib(b, whisper_cpp, c_module);
+    include_ggml_lib(b, whisper_cpp, c_module, use_llamafile);
 
     const whisper_zig = b.addModule(
         "whisper_zig",
@@ -75,7 +81,12 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
 }
 
-fn include_ggml_lib(b: *std.Build, dep: *std.Build.Dependency, module: *std.Build.Module) void {
+fn include_ggml_lib(
+    b: *std.Build,
+    dep: *std.Build.Dependency,
+    module: *std.Build.Module,
+    use_llamafile: bool,
+) void {
     // Gera o ggml-version.h que o CMake gerava -- Talvez gerar de forma estática no projeto
     const write_files = b.addWriteFiles();
     _ = write_files.add("ggml-version.h",
@@ -91,6 +102,10 @@ fn include_ggml_lib(b: *std.Build, dep: *std.Build.Dependency, module: *std.Buil
     module.addIncludePath(dep.path("ggml/src/ggml-cpu"));
     module.addCMacro("_GNU_SOURCE", "1");
     module.addCMacro("GGML_USE_CPU", "1");
+    module.addCMacro("GGML_USE_CPU_REPACK", "1");
+    if (use_llamafile) {
+        module.addCMacro("GGML_USE_LLAMAFILE", "1");
+    }
 
     module.addCSourceFile(.{
         .file = dep.path("src/whisper.cpp"),
@@ -135,6 +150,12 @@ fn include_ggml_lib(b: *std.Build, dep: *std.Build.Dependency, module: *std.Buil
     for (cpp_sources) |src| {
         module.addCSourceFile(.{
             .file = dep.path(src),
+            .flags = &.{ "-std=c++17", "-fno-sanitize=undefined" },
+        });
+    }
+    if (use_llamafile) {
+        module.addCSourceFile(.{
+            .file = dep.path("ggml/src/ggml-cpu/llamafile/sgemm.cpp"),
             .flags = &.{ "-std=c++17", "-fno-sanitize=undefined" },
         });
     }

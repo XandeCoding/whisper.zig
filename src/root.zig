@@ -61,7 +61,7 @@ pub const Segment = struct {
 
 pub const ContextOptions = struct {
     use_gpu: bool = false,
-    flash_attn: bool = false,
+    flash_attn: bool = true,
     log_level: LogLevel = LogLevel.DEBUG,
 
     pub fn toC(self: ContextOptions) c.whisper_context_params {
@@ -78,21 +78,62 @@ pub const ContextOptions = struct {
 /// of this callback. If you need to keep the text, duplicate it (e.g. with `allocator.dupe`).
 pub const SegmentCallback = *const fn (user_data: ?*anyopaque, segment: Segment) void;
 
+pub const SamplingStrategy = enum {
+    greedy,
+    beam_search,
+};
+
+/// Decoding profile controlling the trade-off between speed and transcription accuracy.
+/// Use presets (`.fast`, `.balanced`, `.accurate`) or override individual fields.
+pub const TranscribeProfile = struct {
+    strategy: SamplingStrategy = .greedy,
+    best_of: u8 = 2,
+    beam_size: u8 = 5,
+    temperature_inc: f32 = 0.4,
+
+    pub const fast: TranscribeProfile = .{
+        .strategy = .greedy,
+        .best_of = 1,
+        .temperature_inc = 0.0,
+    };
+
+    pub const balanced: TranscribeProfile = .{
+        .strategy = .greedy,
+        .best_of = 2,
+        .temperature_inc = 0.4,
+    };
+
+    pub const accurate: TranscribeProfile = .{
+        .strategy = .beam_search,
+        .best_of = 5,
+        .beam_size = 5,
+        .temperature_inc = 0.2,
+    };
+};
+
 pub const TranscribeOptions = struct {
-    threads: u8 = 4,
+    threads: u8 = 1,
     translate: bool = false,
     language: ?[:0]const u8 = null, // DEFAULT = AUTO_DETECT
+    profile: TranscribeProfile = .balanced,
 
     chunk_duration_s: u32 = 30,
     on_segment: ?SegmentCallback = null,
     user_data: ?*anyopaque = null,
 
     pub fn toC(self: TranscribeOptions) c.whisper_full_params {
-        var params = c.whisper_full_default_params(
-            c.WHISPER_SAMPLING_GREEDY,
-        );
+        const c_strategy: c.enum_whisper_sampling_strategy = switch (self.profile.strategy) {
+            .greedy => c.WHISPER_SAMPLING_GREEDY,
+            .beam_search => c.WHISPER_SAMPLING_BEAM_SEARCH,
+        };
+        var params = c.whisper_full_default_params(c_strategy);
         params.n_threads = @as(c_int, self.threads);
         params.translate = self.translate;
+        params.temperature_inc = self.profile.temperature_inc;
+        params.greedy.best_of = @as(c_int, self.profile.best_of);
+        if (self.profile.strategy == .beam_search) {
+            params.beam_search.beam_size = @as(c_int, self.profile.beam_size);
+        }
 
         if (self.language) |language| {
             params.language = language.ptr;
