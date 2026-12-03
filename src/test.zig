@@ -4,7 +4,35 @@ const whisper = @import("whisper");
 test "whisper initialization with default params" {
     const options = whisper.ContextOptions.toC(.{});
     try std.testing.expect(options.use_gpu == false);
-    try std.testing.expect(options.flash_attn == false);
+    try std.testing.expect(options.flash_attn == true);
+}
+
+test "transcribe options profile presets and custom overrides" {
+    const greedy_c: c_uint = @intCast(whisper.c.WHISPER_SAMPLING_GREEDY);
+    const beam_c: c_uint = @intCast(whisper.c.WHISPER_SAMPLING_BEAM_SEARCH);
+
+    const default_params = whisper.TranscribeOptions.toC(.{});
+    try std.testing.expectEqual(greedy_c, default_params.strategy);
+    try std.testing.expectEqual(@as(c_int, 2), default_params.greedy.best_of);
+    try std.testing.expectEqual(@as(f32, 0.4), default_params.temperature_inc);
+
+    const fast_params = whisper.TranscribeOptions.toC(.{ .profile = .fast });
+    try std.testing.expectEqual(greedy_c, fast_params.strategy);
+    try std.testing.expectEqual(@as(c_int, 1), fast_params.greedy.best_of);
+    try std.testing.expectEqual(@as(f32, 0.0), fast_params.temperature_inc);
+
+    const accurate_params = whisper.TranscribeOptions.toC(.{ .profile = .accurate });
+    try std.testing.expectEqual(beam_c, accurate_params.strategy);
+    try std.testing.expectEqual(@as(c_int, 5), accurate_params.beam_search.beam_size);
+    try std.testing.expectEqual(@as(c_int, 5), accurate_params.greedy.best_of);
+    try std.testing.expectEqual(@as(f32, 0.2), accurate_params.temperature_inc);
+
+    const custom_params = whisper.TranscribeOptions.toC(.{
+        .profile = .{ .best_of = 3, .temperature_inc = 0.2 },
+    });
+    try std.testing.expectEqual(greedy_c, custom_params.strategy);
+    try std.testing.expectEqual(@as(c_int, 3), custom_params.greedy.best_of);
+    try std.testing.expectEqual(@as(f32, 0.2), custom_params.temperature_inc);
 }
 
 test "extract wav samples from file" {
