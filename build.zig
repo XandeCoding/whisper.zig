@@ -21,6 +21,7 @@ pub fn build(b: *std.Build) void {
     translate_c.addIncludePath(whisper_cpp.path("ggml/include"));
 
     const c_module = translate_c.createModule();
+    include_aneforge_lib(whisper_cpp, c_module);
     include_ggml_lib(b, whisper_cpp, c_module, use_llamafile);
 
     const whisper_zig = b.addModule(
@@ -81,6 +82,17 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
 }
 
+fn include_aneforge_lib(
+    dep: *std.Build.Dependency,
+    module: *std.Build.Module,
+) void {
+    module.addIncludePath(dep.path("src/aneforge"));
+    module.addCSourceFile(.{
+        .file = dep.path( "src/aneforge/whisper-aneforge.cpp",),
+        .flags = &.{ "-std=c++17", "-fno-sanitize=undefined" },
+    });
+}
+
 fn include_ggml_lib(
     b: *std.Build,
     dep: *std.Build.Dependency,
@@ -111,7 +123,7 @@ fn include_ggml_lib(
         .file = dep.path("src/whisper.cpp"),
         .flags = &.{
             "-std=c++11",
-            "-DWHISPER_VERSION=\"1.9.4\"",
+            "-DWHISPER_VERSION=\"1.9.6\"",
         },
     });
 
@@ -130,22 +142,24 @@ fn include_ggml_lib(
         });
     }
     // 3. Fontes em C++ (C++17)
-    const cpp_sources: [15][]const u8 = .{
+    const cpp_sources: [17][]const u8 = .{
         "ggml/src/ggml-threading.cpp",
         "ggml/src/ggml-backend.cpp",
         "ggml/src/ggml-backend-reg.cpp",
         "ggml/src/ggml-backend-dl.cpp",
         "ggml/src/ggml-backend-meta.cpp",
-        "ggml/src/ggml-cpu/ggml-cpu.cpp",
-        "ggml/src/ggml-cpu/traits.cpp",
         "ggml/src/ggml-cpu/binary-ops.cpp",
-        "ggml/src/ggml-cpu/unary-ops.cpp",
-        "ggml/src/ggml-cpu/vec.cpp",
+        "ggml/src/ggml-cpu/ggml-cpu.cpp",
+        "ggml/src/ggml-cpu/hbm.cpp",
         "ggml/src/ggml-cpu/ops.cpp",
         "ggml/src/ggml-cpu/repack.cpp",
-        "ggml/src/ggml-cpu/iqp.cpp",
+        "ggml/src/ggml-cpu/traits.cpp",
+        "ggml/src/ggml-cpu/unary-ops.cpp",
+        "ggml/src/ggml-cpu/vec.cpp",
         "ggml/src/ggml-cpu/arch/x86/cpu-feats.cpp",
         "ggml/src/ggml-cpu/arch/x86/repack.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled-kernel.cpp",
+        "ggml/src/ggml-cpu/tiled/tiled.cpp",
     };
     for (cpp_sources) |src| {
         module.addCSourceFile(.{
