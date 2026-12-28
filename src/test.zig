@@ -156,14 +156,14 @@ test "transcript silence" {
     try context.transcribeSamples(&samples, .{});
     const count = context.segmentCount();
 
-    try std.testing.expectEqual(count, 1);
+    try std.testing.expectEqual(1, count);
     const segment = context.getSegment(0);
-    try std.testing.expectEqual(segment.t0, 0);
-    try std.testing.expectEqual(segment.startMs(), 0);
-    try std.testing.expectEqual(segment.t1, 1000);
-    try std.testing.expectEqual(segment.endMs(), 10000);
-    try std.testing.expectEqualStrings(segment.text, " [BLANK_AUDIO]");
-    try std.testing.expectEqual(segment.durationMs(), 10000);
+    try std.testing.expectEqual(0, segment.t0);
+    try std.testing.expectEqual(0, segment.startMs());
+    try std.testing.expectEqual(100, segment.t1);
+    try std.testing.expectEqual(1000, segment.endMs());
+    try std.testing.expectEqualStrings(" [BLANK_AUDIO]", segment.text);
+    try std.testing.expectEqual(1000, segment.durationMs());
 }
 
 test "transcript small audio" {

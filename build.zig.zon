@@ -19,8 +19,8 @@
     .minimum_zig_version = "0.17.1",
     .dependencies = .{
         .whisper_cpp = .{
-            .url = "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.4.zip",
-            .hash = "N-V-__8AAA3uSwK9mB79KfGlAs0n70EoYdSvFYRb8782-6Ce",
+            .url = "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.9.6.tar.gz",
+            .hash = "N-V-__8AAEYziwKHl65Fl4iVyBpKEgIN9QH05EEjNZZfJuwT",
         },
     },
     .paths = .{
